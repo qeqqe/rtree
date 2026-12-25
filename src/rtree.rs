@@ -3,34 +3,28 @@
 type NodeId = usize;
 type RecordId = u64;
 
-pub struct Rtree<const N: usize> {
-    nodes: Vec<Node<N>>,
+pub struct Rtree<const N: usize, const M: usize> {
+    nodes: Vec<Node<N, M>>,
     root: NodeId,
-    max_entry: usize,
-    min_entry: usize,
+    min_entries: usize,
 }
 
-enum Node<const N: usize> {
-    Internal(Vec<Entry<N, NodeId>>),
-    Leaf(Vec<Entry<N, RecordId>>),
+pub struct Node<const N: usize, const M: usize> {
+    len: u16,
+    is_leaf: bool,
+    mbr: [Rect<N>; M],
+    ptrs: [u64; M], // is_leaf ? RecordId : NodeId, conversion of usize <-> u64
+                    // should take 0 instructions on x86-64 afaik
 }
 
-impl<const N: usize> Node<N> {
-    fn compute_mbr(&self) -> Option<Rect<N>> {
-        match self {
-            Node::Leaf(e) => mbr_of(e),
-            Node::Internal(e) => mbr_of(e),
-        }
+impl<const N: usize, const M: usize> Node<N, M> {
+    fn mbrs(&self) -> &[Rect<N>] {
+        &self.mbr[..self.len as usize]
     }
-}
 
-fn mbr_of<const N: usize, P>(entries: &[Entry<N, P>]) -> Option<Rect<N>> {
-    entries.iter().map(|e| e.mbr).reduce(|a, b| a.union(&b))
-}
-
-pub struct Entry<const N: usize, P> {
-    mbr: Rect<N>,
-    ptr: P,
+    fn compute_mbr(&self) -> Option<Rect<N>> {
+        self.mbrs().iter().copied().reduce(|a, b| a.union(&b))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -78,7 +72,7 @@ impl<const N: usize> Rect<N> {
     }
 }
 
-impl<const N: usize> Rtree<N> {
+impl<const N: usize, const M: usize> Rtree<N, M> {
     pub fn search(&self, query: &Rect<N>) -> Vec<RecordId> {
         let mut out = Vec::new();
         self.search_node(self.root, query, &mut out);
@@ -86,18 +80,18 @@ impl<const N: usize> Rtree<N> {
     }
 
     fn search_node(&self, id: NodeId, query: &Rect<N>, out: &mut Vec<RecordId>) {
-        match &self.nodes[id] {
-            Node::Leaf(entries) => out.extend(
-                entries
-                    .iter()
-                    .filter(|e| e.mbr.intersects(query))
-                    .map(|e| e.ptr),
-            ),
-            Node::Internal(entries) => {
-                for e in entries.iter().filter(|e| e.mbr.intersects(query)) {
-                    self.search_node(e.ptr, query, out);
-                }
+        let node = &self.nodes[id];
+        for (mbr, &ptr) in node.mbrs().iter().zip(&node.ptrs) {
+            if !mbr.intersects(query) {
+                continue;
+            }
+            if node.is_leaf {
+                out.push(ptr);
+            } else {
+                self.search_node(ptr as NodeId, query, out);
             }
         }
     }
+
+    pub fn insert(&self, point: &Rect<N>) {}
 }
