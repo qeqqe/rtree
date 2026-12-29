@@ -59,6 +59,14 @@ impl<const N: usize, const M: usize> Node<N, M> {
         true
     }
 
+    fn remove(&mut self, slot: usize) {
+        debug_assert!(slot < self.len as usize);
+        let last = self.len as usize - 1;
+        self.rects[slot] = self.rects[last];
+        self.ptrs[slot] = self.ptrs[last];
+        self.len -= 1;
+    }
+
     /// [area enlargement, area]
     fn area_key(&self, slot: usize, new: &Rect<N>) -> [f64; 2] {
         let old = &self.rects[slot];
@@ -226,5 +234,60 @@ impl<const N: usize, const M: usize> Rtree<N, M> {
         }
 
         (breadcrumb, cur)
+    }
+
+    pub fn delete(&mut self, rect: Rect<N>, id: RecordId) -> bool {
+        let mut path = Vec::with_capacity(self.nodes[self.root.0].level as usize);
+        let Some((leaf, slot)) = self.find_leaf(self.root, &rect, id.0, &mut path) else {
+            return false;
+        };
+
+        self.nodes[leaf.0].remove(slot);
+
+        let mut cur = leaf;
+        for step in path.iter().rev() {
+            if (self.nodes[cur.0].len as usize) < self.min_entries {
+                todo!("underflow, condense tree and reinsert");
+            }
+            let mbr = self.nodes[cur.0]
+                .compute_mbr()
+                .expect("non-empty node has an MBR");
+            self.nodes[step.node.0].rects[step.slot] = mbr;
+            cur = step.node;
+        }
+
+        true
+    }
+
+    fn find_leaf(
+        &self,
+        cur: NodeId,
+        rect: &Rect<N>,
+        target: u64,
+        path: &mut Vec<Step>,
+    ) -> Option<(NodeId, usize)> {
+        let node = &self.nodes[cur.0];
+        if node.level == 0 {
+            for slot in 0..node.len as usize {
+                let r = &node.rects[slot];
+                if node.ptrs[slot] == target && r.min == rect.min && r.max == rect.max {
+                    return Some((cur, slot));
+                }
+            }
+            return None;
+        }
+
+        for slot in 0..node.len as usize {
+            if !node.rects[slot].contains(rect) {
+                continue;
+            }
+            path.push(Step { node: cur, slot });
+            if let Some(found) = self.find_leaf(node.child(slot), rect, target, path) {
+                return Some(found);
+            }
+            path.pop();
+        }
+
+        None
     }
 }
